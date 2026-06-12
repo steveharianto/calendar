@@ -1,0 +1,837 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Punch — Calendar Time Logger</title>
+
+<!-- ============================================================
+     PUNCH → GOOGLE CALENDAR
+     ------------------------------------------------------------
+     Single-file web app for GitHub Pages.
+
+     SETUP (one-time, in Google Cloud Console):
+       1. APIs & Services → Library → enable "Google Calendar API".
+       2. APIs & Services → Credentials → create an
+          "OAuth 2.0 Client ID" of type "Web application".
+       3. Under "Authorized JavaScript origins" add BOTH:
+            https://<your-username>.github.io
+            http://localhost:8000        (for local testing)
+          NOTE: origin is just the domain — no path, no trailing slash.
+       4. Paste the Client ID into CONFIG.CLIENT_ID below.
+       5. If your OAuth consent screen is in "Testing" mode, add
+          your own Google account under "Test users".
+
+     No API key needed: every request is authenticated with the
+     OAuth access token via fetch(), so gapi.js is not used at all.
+     ============================================================ -->
+
+<style>
+  /* ---------- Design tokens: calm mist + deep sage ------------ */
+  :root {
+    --bg:          #f4f6f3;   /* cool mist background            */
+    --surface:     #ffffff;   /* card                            */
+    --ink:         #1f2823;   /* near-black green-tinted text    */
+    --muted:       #75806f;   /* secondary text                  */
+    --accent:      #2f6d54;   /* deep sage — the "running" color */
+    --accent-deep: #245443;
+    --accent-soft: #e6efe9;   /* tint for pills & glows          */
+    --line:        #e3e7e0;   /* hairlines                       */
+    --radius:      18px;
+
+    --serif: ui-serif, Georgia, "Times New Roman", serif;
+    --sans:  -apple-system, "Segoe UI", system-ui, "Helvetica Neue", sans-serif;
+
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);   /* soft "settle" easing */
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    padding: 24px 16px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ---------- Card ------------------------------------------- */
+  .card {
+    width: 100%;
+    max-width: 420px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: calc(var(--radius) + 6px);
+    box-shadow: 0 1px 2px rgba(31,40,35,0.04), 0 16px 40px -16px rgba(31,40,35,0.12);
+    padding: 36px 32px 30px;
+    animation: card-in 0.7s var(--ease) both;
+  }
+  @keyframes card-in {
+    from { opacity: 0; transform: translateY(14px) scale(0.99); }
+    to   { opacity: 1; transform: none; }
+  }
+
+  .eyebrow {
+    font-size: 12px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--muted);
+    text-align: center;
+  }
+  h1 {
+    font-family: var(--serif);
+    font-weight: 500;
+    font-size: 30px;
+    letter-spacing: -0.01em;
+    text-align: center;
+    margin: 6px 0 26px;
+  }
+
+  /* ---------- View switching (auth ⇄ app) --------------------- */
+  .view { animation: view-in 0.45s var(--ease) both; }
+  @keyframes view-in {
+    from { opacity: 0; transform: translateY(8px); }
+    to   { opacity: 1; transform: none; }
+  }
+  .hidden { display: none; }
+
+  /* ---------- Form fields ------------------------------------- */
+  label {
+    display: block;
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--muted);
+    margin: 16px 2px 6px;
+  }
+  input[type=text], select {
+    width: 100%;
+    font-family: var(--sans);
+    font-size: 15px;
+    color: var(--ink);
+    background: var(--bg);
+    border: 1.5px solid transparent;
+    border-radius: 12px;
+    padding: 12px 14px;
+    transition: border-color 0.25s var(--ease),
+                background 0.25s var(--ease),
+                box-shadow 0.25s var(--ease);
+  }
+  input[type=text]:hover, select:hover { background: #eef1ec; }
+  input[type=text]:focus, select:focus {
+    outline: none;
+    background: var(--surface);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 4px var(--accent-soft);
+  }
+  input::placeholder { color: #a9b2a5; }
+  input:disabled, select:disabled { opacity: 0.55; }
+
+  /* custom chevron for the select */
+  select {
+    appearance: none;
+    -webkit-appearance: none;
+    background-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8" viewBox="0 0 12 8"><path d="M1 1.5 6 6.5 11 1.5" fill="none" stroke="%2375806f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>');
+    background-repeat: no-repeat;
+    background-position: right 14px center;
+    padding-right: 38px;
+    cursor: pointer;
+  }
+
+  /* ---------- Timer ------------------------------------------- */
+  .timer-wrap {
+    position: relative;
+    margin: 30px 0 24px;
+    text-align: center;
+  }
+  /* soft glow that "breathes" behind the digits while running */
+  .timer-wrap::before {
+    content: "";
+    position: absolute;
+    inset: -12px 15% ;
+    border-radius: 999px;
+    background: radial-gradient(closest-side, var(--accent-soft), transparent);
+    opacity: 0;
+    transition: opacity 0.6s var(--ease);
+    pointer-events: none;
+  }
+  .timer-wrap.running::before {
+    opacity: 1;
+    animation: breathe 3.2s ease-in-out infinite;
+  }
+  @keyframes breathe {
+    0%, 100% { transform: scale(1);    opacity: 0.7; }
+    50%      { transform: scale(1.06); opacity: 1;   }
+  }
+
+  .timer {
+    position: relative;
+    font-variant-numeric: tabular-nums;
+    font-size: 54px;
+    font-weight: 300;
+    letter-spacing: 0.02em;
+    color: var(--ink);
+    transition: color 0.4s var(--ease);
+  }
+  .timer-wrap.running .timer { color: var(--accent-deep); }
+
+  .timer-sub {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    color: var(--muted);
+    min-height: 19px;
+    margin-top: 2px;
+  }
+  /* pulsing live-dot, only while running */
+  .dot {
+    width: 7px; height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    display: none;
+  }
+  .timer-wrap.running .dot { display: inline-block; animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(47,109,84,0.35); }
+    60%      { box-shadow: 0 0 0 7px rgba(47,109,84,0);  }
+  }
+
+  /* ---------- Buttons ----------------------------------------- */
+  button {
+    width: 100%;
+    font-family: var(--sans);
+    font-size: 15.5px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    padding: 15px;
+    border: none;
+    border-radius: 999px;          /* pill, Claude-style */
+    cursor: pointer;
+    color: #fff;
+    background: var(--ink);
+    transition: background 0.3s var(--ease),
+                transform 0.15s var(--ease),
+                box-shadow 0.3s var(--ease);
+  }
+  button:hover    { transform: translateY(-1px); box-shadow: 0 6px 18px -8px rgba(31,40,35,0.45); }
+  button:active   { transform: translateY(0) scale(0.98); box-shadow: none; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; transform: none; box-shadow: none; }
+  button:focus-visible { outline: 3px solid var(--accent-soft); outline-offset: 2px; }
+
+  #punchBtn.in        { background: var(--accent); }
+  #punchBtn.in:hover  { background: var(--accent-deep); }
+
+  /* ---------- Status pill ------------------------------------- */
+  #status {
+    display: flex;
+    justify-content: center;
+    margin-top: 18px;
+    min-height: 32px;
+  }
+  #status span {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--muted);
+    background: var(--bg);
+    border-radius: 999px;
+    padding: 7px 14px;
+    overflow-wrap: anywhere;
+    animation: pill-in 0.4s var(--ease) both;
+  }
+  #status.ok span    { color: var(--accent-deep); background: var(--accent-soft); }
+  #status.error span { color: #8c3b2e; background: #f6e9e6; }
+  @keyframes pill-in {
+    from { opacity: 0; transform: translateY(6px) scale(0.97); }
+    to   { opacity: 1; transform: none; }
+  }
+
+  /* animated check that draws itself on success */
+  .check {
+    width: 14px; height: 14px; flex: none;
+    stroke: var(--accent-deep);
+    stroke-width: 2.4;
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-dasharray: 20;
+    stroke-dashoffset: 20;
+    animation: draw 0.5s 0.1s var(--ease) forwards;
+  }
+  @keyframes draw { to { stroke-dashoffset: 0; } }
+
+  /* ---------- Today's outline ---------------------------------- */
+  .today {
+    margin-top: 26px;
+    border-top: 1px solid var(--line);
+    padding-top: 18px;
+  }
+  .today-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }
+  .today-head h2 {
+    font-family: var(--serif);
+    font-weight: 500;
+    font-size: 17px;
+  }
+  .today-head .date {
+    font-size: 12px;
+    color: var(--muted);
+    margin-left: 8px;
+  }
+  /* small ghost button that escapes the global pill-button styles */
+  .ghost {
+    width: auto;
+    padding: 4px 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--muted);
+    background: transparent;
+    border-radius: 8px;
+  }
+  .ghost:hover  { background: var(--bg); color: var(--ink); transform: none; box-shadow: none; }
+  .ghost:active { transform: scale(0.94); }
+  .ghost .spin  { display: inline-block; transition: transform 0.6s var(--ease); }
+  .ghost.loading .spin { transform: rotate(360deg); }
+
+  /* the timeline itself: time | dot-on-a-line | body */
+  .tl {
+    list-style: none;
+    position: relative;
+  }
+  .tl::before {                       /* the vertical spine */
+    content: "";
+    position: absolute;
+    left: 59px;                       /* 48px time col + half of 24px dot col */
+    top: 10px;
+    bottom: 10px;
+    width: 2px;
+    border-radius: 2px;
+    background: var(--line);
+  }
+  .tl-item {
+    display: grid;
+    grid-template-columns: 48px 24px 1fr;
+    align-items: start;
+    padding: 6px 0;
+    animation: tl-in 0.45s var(--ease) both;
+    animation-delay: calc(var(--i) * 60ms);   /* staggered entrance */
+  }
+  @keyframes tl-in {
+    from { opacity: 0; transform: translateX(-6px); }
+    to   { opacity: 1; transform: none; }
+  }
+  .tl-time {
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+    text-align: right;
+    padding-top: 3px;
+  }
+  /* dot encodes time-state: past = filled grey, now = green pulse,
+     upcoming = hollow ring */
+  .tl-dot {
+    position: relative;               /* sits above the spine */
+    justify-self: center;
+    width: 9px; height: 9px;
+    margin-top: 5px;
+    border-radius: 50%;
+    background: #c6cdc2;
+    box-shadow: 0 0 0 2.5px var(--surface);
+  }
+  .tl-item.upcoming .tl-dot { background: var(--surface); border: 2px solid #c6cdc2; }
+  .tl-item.now      .tl-dot { background: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
+
+  .tl-body {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+    border-radius: 8px;
+    padding: 1px 6px 2px;
+  }
+  .tl-title {
+    font-size: 14px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tl-item.past .tl-title { color: var(--muted); }
+  .tl-item.now  .tl-title { color: var(--accent-deep); font-weight: 600; }
+  .tl-dur {
+    flex: none;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+  }
+  /* the event just saved flashes green once, then settles */
+  .tl-item.new .tl-body { animation: flash 1.6s var(--ease) both; }
+  @keyframes flash {
+    0%   { background: var(--accent-soft); }
+    100% { background: transparent; }
+  }
+  .tl-empty {
+    font-size: 13px;
+    color: var(--muted);
+    text-align: center;
+    padding: 10px 0 4px;
+    animation: tl-in 0.45s var(--ease) both;
+  }
+
+  /* ---------- Motion accessibility ----------------------------- */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+</style>
+</head>
+<body>
+
+<main class="card">
+  <p class="eyebrow">Time logger</p>
+  <h1>Punch</h1>
+
+  <!-- ====== Step 1: sign in ====== -->
+  <div id="authView" class="view">
+    <button id="signinBtn">Continue with Google</button>
+  </div>
+
+  <!-- ====== Step 2: the clock ====== -->
+  <div id="appView" class="view hidden">
+    <label for="eventName">What are you tracking?</label>
+    <input type="text" id="eventName" placeholder="Deep work — robot project"
+           autocomplete="off">
+
+    <label for="calendarSelect">Save to calendar</label>
+    <select id="calendarSelect"></select>
+
+    <div class="timer-wrap" id="timerWrap">
+      <div class="timer" id="timerDisplay">00:00:00</div>
+      <p class="timer-sub"><span class="dot"></span><span id="timerSub"></span></p>
+    </div>
+
+    <button id="punchBtn">Start timer</button>
+
+    <!-- ====== Today's outline ====== -->
+    <section class="today">
+      <div class="today-head">
+        <h2>Today <span class="date" id="todayDate"></span></h2>
+        <button class="ghost" id="refreshBtn" type="button"
+                aria-label="Refresh today's events"><span class="spin">↻</span> Refresh</button>
+      </div>
+      <ul class="tl" id="todayList"></ul>
+    </section>
+  </div>
+
+  <div id="status"></div>
+</main>
+
+<!-- Google Identity Services (the modern OAuth library) -->
+<script src="https://accounts.google.com/gsi/client" async defer
+        onload="gisLoaded()"></script>
+
+<script>
+"use strict";
+
+/* ================== CONFIG: plug yours in here ================== */
+const CONFIG = {
+  // OAuth 2.0 Client ID from Google Cloud Console → Credentials.
+  CLIENT_ID: "1021645677658-8pvetngu54ro5l0liqr2mbl61mecn0ag.apps.googleusercontent.com",
+
+  // Scopes:
+  //  - calendar.events → create events
+  //  - calendar.calendarlist.readonly → list calendars for the picker
+  SCOPES: "https://www.googleapis.com/auth/calendar.events " +
+          "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+};
+
+/* Storage keys */
+const COOKIE_CALENDAR = "punchclock_calendar"; // chosen calendar id (cookie)
+const LS_SESSION      = "punchclock_session";  // in-progress punch survives a refresh
+
+/* ================== State ================== */
+let tokenClient  = null;   // GIS token client
+let accessToken  = null;   // current OAuth access token
+let tokenExpiry  = 0;      // epoch ms when token expires
+let startTime    = null;   // Date when started, or null
+let tickInterval = null;   // setInterval handle for the display
+
+/* ================== DOM handles ================== */
+const $ = (id) => document.getElementById(id);
+const authView = $("authView"), appView = $("appView");
+const signinBtn = $("signinBtn"), punchBtn = $("punchBtn");
+const eventName = $("eventName"), calendarSelect = $("calendarSelect");
+const timerWrap = $("timerWrap"), timerDisplay = $("timerDisplay");
+const timerSub = $("timerSub"), statusEl = $("status");
+const todayList = $("todayList"), todayDate = $("todayDate");
+const refreshBtn = $("refreshBtn");
+
+/* ================== Tiny cookie helpers ================== */
+function setCookie(name, value, days = 365) {
+  const exp = new Date(Date.now() + days * 864e5).toUTCString();
+  document.cookie = `${name}=${encodeURIComponent(value)}; expires=${exp}; path=/; SameSite=Lax`;
+}
+function getCookie(name) {
+  const m = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+/* ================== Status pill ================== */
+function setStatus(msg, kind = "") {
+  statusEl.className = kind; // "", "ok", or "error"
+  if (!msg) { statusEl.innerHTML = ""; return; }
+  const check = kind === "ok"
+    ? '<svg class="check" viewBox="0 0 16 16"><path d="M2.5 8.5 6 12 13.5 4"/></svg>'
+    : "";
+  // re-creating the <span> restarts the pill-in animation each time
+  statusEl.innerHTML = `<span>${check}<span></span></span>`;
+  statusEl.querySelector("span span").textContent = msg; // safe text insert
+}
+
+/* ================== Auth (Google Identity Services) ================== */
+function gisLoaded() {
+  // Called by the <script onload> once gsi/client is ready.
+  tokenClient = google.accounts.oauth2.initTokenClient({
+    client_id: CONFIG.CLIENT_ID,
+    scope: CONFIG.SCOPES,
+    callback: () => {}, // replaced per-request in getToken()
+  });
+  signinBtn.disabled = false;
+  setStatus("");
+}
+
+/**
+ * Returns a valid access token, opening a popup only when needed.
+ * GIS tokens last ~1 hour and can't be silently refreshed in a
+ * pure-frontend app, so a long session may re-prompt once at save
+ * time — your timing data is never lost.
+ */
+function getToken(interactive = true) {
+  return new Promise((resolve, reject) => {
+    // Reuse the cached token if it still has >60s of life.
+    if (accessToken && Date.now() < tokenExpiry - 60_000) {
+      return resolve(accessToken);
+    }
+    if (!tokenClient) return reject(new Error("Google library not loaded yet."));
+
+    tokenClient.callback = (resp) => {
+      if (resp.error) return reject(new Error(resp.error));
+      accessToken = resp.access_token;
+      tokenExpiry = Date.now() + (resp.expires_in * 1000);
+      resolve(accessToken);
+    };
+    // prompt:"" → consent popup only shows when Google requires it.
+    tokenClient.requestAccessToken({ prompt: interactive ? "" : "none" });
+  });
+}
+
+/** Authenticated fetch against the Calendar REST API. */
+async function calApi(path, options = {}) {
+  const token = await getToken();
+  const res = await fetch("https://www.googleapis.com/calendar/v3" + path, {
+    ...options,
+    headers: {
+      "Authorization": "Bearer " + token,
+      "Content-Type": "application/json",
+      ...(options.headers || {}),
+    },
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error?.message || `Calendar API error ${res.status}`);
+  }
+  return res.json();
+}
+
+/* ================== Calendar list ================== */
+async function loadCalendars() {
+  setStatus("Loading your calendars…");
+  // minAccessRole=writer → only calendars we can actually insert into.
+  const data = await calApi("/users/me/calendarList?minAccessRole=writer");
+
+  calendarSelect.innerHTML = "";
+  for (const cal of data.items || []) {
+    const opt = document.createElement("option");
+    opt.value = cal.id;
+    opt.textContent = cal.summaryOverride || cal.summary;
+    if (cal.primary) opt.textContent += " (primary)";
+    calendarSelect.appendChild(opt);
+  }
+  if (!calendarSelect.options.length) {
+    throw new Error("No writable calendars found on this account.");
+  }
+
+  // Restore the saved choice from the cookie, if it still exists.
+  const saved = getCookie(COOKIE_CALENDAR);
+  if (saved && [...calendarSelect.options].some(o => o.value === saved)) {
+    calendarSelect.value = saved;
+  }
+  setStatus("");
+}
+
+// Persist every change of calendar immediately, and show that
+// calendar's day at the same time.
+calendarSelect.addEventListener("change", () => {
+  setCookie(COOKIE_CALENDAR, calendarSelect.value);
+  loadTodayEvents();
+});
+
+/* ================== Today's outline ================== */
+
+/** Compact duration label: "2h 05m", "45m", "<1m". */
+function fmtDurShort(ms) {
+  const mins = Math.round(ms / 60000);
+  if (mins < 1) return "<1m";
+  const h = Math.floor(mins / 60), m = mins % 60;
+  if (h === 0) return `${m}m`;
+  return `${h}h ${String(m).padStart(2, "0")}m`;
+}
+
+/**
+ * Fetches today's events from the selected calendar and renders the
+ * timeline. `highlightId` (optional) marks a freshly saved event so
+ * it flashes green once.
+ */
+async function loadTodayEvents(highlightId = null) {
+  if (!calendarSelect.value) return;
+  refreshBtn.classList.add("loading");
+
+  // Local-midnight bounds for "today".
+  const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
+  const dayEnd = new Date(dayStart.getTime() + 864e5);
+  todayDate.textContent = dayStart.toLocaleDateString([], {
+    weekday: "short", day: "numeric", month: "short",
+  });
+
+  try {
+    const q = new URLSearchParams({
+      timeMin: dayStart.toISOString(),
+      timeMax: dayEnd.toISOString(),
+      singleEvents: "true",          // expand recurring events
+      orderBy: "startTime",
+      maxResults: "50",
+    });
+    const data = await calApi(
+      `/calendars/${encodeURIComponent(calendarSelect.value)}/events?` + q
+    );
+    renderToday(data.items || [], highlightId);
+  } catch (err) {
+    todayList.innerHTML = "";
+    const li = document.createElement("li");
+    li.className = "tl-empty";
+    li.textContent = "Couldn't load events: " + err.message;
+    todayList.appendChild(li);
+  } finally {
+    // let the ↻ finish its spin before resetting the rotation
+    setTimeout(() => refreshBtn.classList.remove("loading"), 650);
+  }
+}
+
+/** Builds the timeline DOM. All text goes in via textContent (safe). */
+function renderToday(events, highlightId) {
+  todayList.innerHTML = "";
+
+  if (!events.length) {
+    const li = document.createElement("li");
+    li.className = "tl-empty";
+    li.textContent = "Nothing on the calendar yet — go make today count.";
+    todayList.appendChild(li);
+    return;
+  }
+
+  const now = new Date();
+  events.forEach((ev, i) => {
+    const allDay = !ev.start?.dateTime;          // all-day events use .date
+    const start = new Date(ev.start?.dateTime || ev.start?.date);
+    const end   = new Date(ev.end?.dateTime   || ev.end?.date);
+
+    const li = document.createElement("li");
+    li.className = "tl-item";
+    li.style.setProperty("--i", i);              // stagger index
+
+    // time-state class drives the dot + title styling
+    if (!allDay && start <= now && now < end) li.classList.add("now");
+    else if (end <= now)                      li.classList.add("past");
+    else                                      li.classList.add("upcoming");
+    if (highlightId && ev.id === highlightId) li.classList.add("new");
+
+    const time = document.createElement("span");
+    time.className = "tl-time";
+    time.textContent = allDay
+      ? "all day"
+      : start.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+    const dot = document.createElement("span");
+    dot.className = "tl-dot";
+
+    const body = document.createElement("div");
+    body.className = "tl-body";
+    const title = document.createElement("span");
+    title.className = "tl-title";
+    title.textContent = ev.summary || "(untitled)";
+    body.appendChild(title);
+    if (!allDay) {
+      const dur = document.createElement("span");
+      dur.className = "tl-dur";
+      dur.textContent = fmtDurShort(end - start);
+      body.appendChild(dur);
+    }
+
+    li.append(time, dot, body);
+    todayList.appendChild(li);
+  });
+}
+
+refreshBtn.addEventListener("click", () => loadTodayEvents());
+
+/* ================== Timer display ================== */
+function fmtDuration(ms) {
+  const s = Math.floor(ms / 1000);
+  const h = String(Math.floor(s / 3600)).padStart(2, "0");
+  const m = String(Math.floor((s % 3600) / 60)).padStart(2, "0");
+  const sec = String(s % 60).padStart(2, "0");
+  return `${h}:${m}:${sec}`;
+}
+function fmtClock(d) {
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+function tick() {
+  timerDisplay.textContent = fmtDuration(Date.now() - startTime.getTime());
+}
+
+/* ================== Start / stop ================== */
+function enterRunningState() {
+  punchBtn.textContent = "Stop & save";
+  punchBtn.classList.add("in");
+  timerWrap.classList.add("running");
+  timerSub.textContent = "Started at " + fmtClock(startTime);
+  eventName.disabled = true;        // lock the label while running
+  tick();
+  tickInterval = setInterval(tick, 1000);
+}
+
+function enterIdleState() {
+  clearInterval(tickInterval);
+  tickInterval = null;
+  startTime = null;
+  localStorage.removeItem(LS_SESSION);
+  punchBtn.textContent = "Start timer";
+  punchBtn.classList.remove("in");
+  timerWrap.classList.remove("running");
+  timerDisplay.textContent = "00:00:00";
+  timerSub.textContent = "";
+  eventName.disabled = false;
+}
+
+function punchIn() {
+  const name = eventName.value.trim();
+  if (!name) {
+    setStatus("Name the event before starting.", "error");
+    eventName.focus();
+    return;
+  }
+  startTime = new Date();
+  // Survive an accidental refresh: stash the running session.
+  localStorage.setItem(LS_SESSION, JSON.stringify({
+    name, start: startTime.toISOString(),
+  }));
+  enterRunningState();
+  setStatus("");
+}
+
+async function punchOut() {
+  const endTime = new Date();
+  const name = eventName.value.trim() || "Untitled event";
+  const calendarId = calendarSelect.value;
+
+  punchBtn.disabled = true;
+  setStatus("Saving to your calendar…");
+
+  try {
+    const event = await calApi(
+      `/calendars/${encodeURIComponent(calendarId)}/events`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          summary: name,
+          description: "Logged with Punch",
+          start: { dateTime: startTime.toISOString() },
+          end:   { dateTime: endTime.toISOString() },
+        }),
+      }
+    );
+    const dur = fmtDuration(endTime - startTime);
+    enterIdleState();
+    setStatus(`Saved "${event.summary}" — ${dur}`, "ok");
+    loadTodayEvents(event.id);     // new entry slides in and flashes green
+  } catch (err) {
+    // IMPORTANT: keep the timer running on failure so no time is lost;
+    // fix connectivity/auth and press stop again.
+    setStatus("Couldn't save: " + err.message + " — still timing.", "error");
+  } finally {
+    punchBtn.disabled = false;
+  }
+}
+
+punchBtn.addEventListener("click", () => {
+  if (startTime === null) punchIn();
+  else punchOut();
+});
+
+/* ================== Sign-in flow ================== */
+signinBtn.addEventListener("click", async () => {
+  signinBtn.disabled = true;
+  try {
+    await getToken(true);          // interactive popup
+    await loadCalendars();
+    loadTodayEvents();             // populate the day outline
+    // swap views; removing/adding .view restarts the entrance animation
+    authView.classList.add("hidden");
+    appView.classList.remove("hidden");
+    appView.classList.remove("view");
+    void appView.offsetWidth;      // reflow → restart animation
+    appView.classList.add("view");
+    resumeSessionIfAny();          // restore a punch that survived a refresh
+  } catch (err) {
+    setStatus("Sign-in failed: " + err.message, "error");
+    signinBtn.disabled = false;
+  }
+});
+
+/** If the page was refreshed mid-session, pick the timer back up. */
+function resumeSessionIfAny() {
+  const raw = localStorage.getItem(LS_SESSION);
+  if (!raw) return;
+  try {
+    const s = JSON.parse(raw);
+    eventName.value = s.name;
+    startTime = new Date(s.start);
+    enterRunningState();
+    setStatus("Resumed your running timer.", "ok");
+  } catch {
+    localStorage.removeItem(LS_SESSION);
+  }
+}
+
+/* Disable sign-in until the Google library has loaded. */
+signinBtn.disabled = true;
+setStatus("Loading…");
+</script>
+</body>
+</html>
